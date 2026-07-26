@@ -44,9 +44,9 @@ class AutoSwitchSettings:
 
     threshold: float = 90.0
     interval_seconds: float = 60.0
-    cooldown_seconds: float = 300.0
+    cooldown_seconds: float = 60.0
     hysteresis_pct: float = 10.0
-    strategy: str = "best"  # "best" (most headroom) or "consume-first" (soonest weekly reset)
+    strategy: str = "best"  # "best", "consume-first", or staged global draining
     include_api_key_accounts: bool = False
     unhealthy_ticks: int = 3
     # Comma-separated model display name(s) (e.g. "Fable" or "Fable,Opus"),
@@ -119,7 +119,7 @@ SETTING_SPECS: dict[str, SettingSpec] = {
         ),
         SettingSpec(
             "autoswitch", "strategy", "strategy", "choice",
-            choices=("best", "consume-first"),
+            choices=("best", "consume-first", "staged"),
             help="How auto-switch picks the target account",
         ),
         SettingSpec(

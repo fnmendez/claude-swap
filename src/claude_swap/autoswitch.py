@@ -56,6 +56,7 @@ from claude_swap.usage_store import due_candidate
 
 STATE_FILENAME = "autoswitch_state.json"
 STATE_SCHEMA_VERSION = 1
+STAGED_CEILINGS = (95.0, 98.0, 100.0)
 
 _logger = logging.getLogger("claude-swap")
 
@@ -410,6 +411,29 @@ def _headroom_by_account(
     }
 
 
+def _staged_ceiling(
+    headroom: dict[str, float | None],
+    base_threshold: float,
+) -> float:
+    """Return the active global drain ceiling.
+
+    The first stage is the configured threshold (normally 90), followed by
+    95, 98, and 100. A stage remains active while any account with readable
+    quota is still below it.
+    """
+    ceilings = sorted({
+        base_threshold,
+        *(ceiling for ceiling in STAGED_CEILINGS if ceiling > base_threshold),
+    })
+    utilizations = [
+        100.0 - value for value in headroom.values() if value is not None
+    ]
+    for ceiling in ceilings:
+        if any(utilization < ceiling for utilization in utilizations):
+            return ceiling
+    return 100.0
+
+
 class AutoSwitchEngine:
     """Threshold-policy auto-switcher over a :class:`ClaudeAccountSwitcher`.
 
@@ -741,11 +765,28 @@ class AutoSwitchEngine:
             return TickOutcome.NO_ACTION
 
         active_headroom = headroom.get(current)
+        staged = settings.strategy == "staged"
+        landing_ceiling = (
+            _staged_ceiling(headroom, settings.threshold)
+            if staged
+            else settings.threshold
+        )
         if active_headroom is not None:
             self._unhealthy_ticks = 0
             self._idle_hold_since = None
             utilization = 100.0 - active_headroom
-            if utilization < settings.threshold:
+            if staged and utilization < landing_ceiling:
+                self._emit(
+                    NoSwitchEvent(
+                        reason="below-stage-ceiling",
+                        detail=(
+                            f"{pct_label(utilization)}% < "
+                            f"{pct_label(landing_ceiling)}%"
+                        ),
+                    )
+                )
+                return TickOutcome.NO_ACTION
+            if not staged and utilization < settings.threshold:
                 if settings.strategy != "consume-first":
                     self._emit(
                         NoSwitchEvent(
@@ -764,6 +805,8 @@ class AutoSwitchEngine:
                 # most-perishable quota first. Candidate selection decides whether
                 # a sooner-resetting account with room actually exists.
                 trigger = "consume-first"
+            elif staged:
+                trigger = "at-limit" if active_headroom <= 0 else "staged"
             else:
                 trigger = "at-limit" if active_headroom <= 0 else "proactive"
         else:
@@ -814,7 +857,7 @@ class AutoSwitchEngine:
                 return TickOutcome.NO_ACTION
             trigger = "failover"
 
-        if trigger in ("proactive", "consume-first") and self._in_cooldown(state):
+        if trigger in ("proactive", "consume-first", "staged") and self._in_cooldown(state):
             self._emit(NoSwitchEvent(reason="cooldown"))
             return TickOutcome.NO_ACTION
 
@@ -872,6 +915,7 @@ class AutoSwitchEngine:
             current=current,
             active_headroom=active_headroom,
             settings=settings,
+            landing_ceiling=landing_ceiling,
             now=self.clock(),
         )
 
@@ -902,6 +946,7 @@ class AutoSwitchEngine:
                 current=current,
                 active_headroom=active_headroom,
                 settings=settings,
+                landing_ceiling=landing_ceiling,
                 now=self.clock(),
             )
 
@@ -1056,6 +1101,7 @@ class AutoSwitchEngine:
         current: str,
         active_headroom: float | None,
         settings: AutoSwitchSettings,
+        landing_ceiling: float,
         now: float,
     ) -> tuple[list[str], bool, float | None]:
         """Filter and rank OAuth candidates for this tick's trigger.
@@ -1082,12 +1128,12 @@ class AutoSwitchEngine:
             reset_ts = (
                 _seven_day_reset_ts(usage.get(num), now) if consume_first else None
             )
-            if trigger in ("proactive", "consume-first"):
+            if trigger in ("proactive", "consume-first", "staged"):
                 # Landing must be healthy: an account at/over the threshold
                 # would re-trigger on the very next tick. At-limit and failover
                 # are escapes that skip this whole block — any account with real
                 # headroom beats a blocked or dead one.
-                if (100.0 - h) >= settings.threshold:
+                if (100.0 - h) >= landing_ceiling:
                     continue
                 if consume_first:
                     # Purely proactive on reset ordering: below the threshold,
@@ -1100,7 +1146,7 @@ class AutoSwitchEngine:
                         or reset_ts >= active_reset_ts
                     ):
                         continue
-                elif active_headroom is not None:
+                elif trigger != "staged" and active_headroom is not None:
                     # best: the candidate must beat the active account by the
                     # full hysteresis margin (a one-way move like 99%→89%
                     # qualifies; near-line pairs can't flap back).
@@ -1254,7 +1300,7 @@ class AutoSwitchEngine:
         # state lock.
         with self._state_lock():
             state = self._read_state()
-            if trigger in ("proactive", "consume-first") and self._in_cooldown(state):
+            if trigger in ("proactive", "consume-first", "staged") and self._in_cooldown(state):
                 self._emit(NoSwitchEvent(reason="cooldown"))
                 return TickOutcome.NO_ACTION
 

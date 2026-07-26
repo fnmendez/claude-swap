@@ -575,7 +575,7 @@ Defaults live in settings.json in the backup root; flags override them.
         "--cooldown",
         type=float,
         metavar="SECONDS",
-        help="Minimum time between proactive switches (default 300)",
+        help="Minimum time between proactive switches (default 60)",
     )
     parser.add_argument(
         "--model",
@@ -598,12 +598,13 @@ Defaults live in settings.json in the backup root; flags override them.
     )
     parser.add_argument(
         "--strategy",
-        choices=("best", "consume-first"),
+        choices=("best", "consume-first", "staged"),
         default=None,
         help=(
             "Target selection: 'best' (most quota left; default) or "
             "'consume-first' (proactively use the account whose weekly window "
-            "resets soonest)"
+            "resets soonest), or 'staged' (drain every account to the configured "
+            "threshold, then 95%%, 98%%, and 100%%)"
         ),
     )
     parser.add_argument(

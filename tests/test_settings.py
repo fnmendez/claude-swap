@@ -93,6 +93,15 @@ class TestLoadSettings:
         )
         assert load_settings(tmp_path).strategy == "consume-first"
 
+    def test_staged_is_a_valid_strategy(self, tmp_path: Path):
+        settings_path(tmp_path).write_text(
+            json.dumps({"autoswitch": {"strategy": "staged"}})
+        )
+        assert load_settings(tmp_path).strategy == "staged"
+
+    def test_default_cooldown_is_one_minute(self):
+        assert AutoSwitchSettings().cooldown_seconds == 60.0
+
     def test_set_strategy_consume_first(self, tmp_path: Path):
         set_setting(tmp_path, "autoswitch.strategy", "consume-first")
         assert load_settings(tmp_path).strategy == "consume-first"

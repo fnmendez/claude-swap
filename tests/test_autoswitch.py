@@ -1964,6 +1964,89 @@ class TestModelAwareSwitch:
         assert not any(isinstance(e, ConfigWarningEvent) for e in h.events)
 
 
+# --- staged strategy ----------------------------------------------------------
+
+
+class TestStagedStrategy:
+    def _harness(self, temp_home: Path) -> EngineHarness:
+        h = EngineHarness(
+            temp_home,
+            strategy="staged",
+            cooldown_seconds=0.0,
+        )
+        h.seed(1, "a@example.com")
+        h.seed(2, "b@example.com")
+        h.seed(3, "c@example.com")
+        h.make_live("a@example.com", 1)
+        return h
+
+    def test_drains_every_account_to_90_before_advancing(self, temp_home):
+        h = self._harness(temp_home)
+        outcome = h.tick_with_usage({
+            "1": _usage(90),
+            "2": _usage(72),
+            "3": _usage(84),
+        })
+        assert outcome is TickOutcome.SWITCHED
+        assert h.active_number() == 2
+        switch = next(e for e in h.events if isinstance(e, SwitchEvent))
+        assert switch.trigger == "staged"
+
+    def test_holds_active_until_current_stage_ceiling(self, temp_home):
+        h = self._harness(temp_home)
+        outcome = h.tick_with_usage({
+            "1": _usage(89.9),
+            "2": _usage(10),
+            "3": _usage(20),
+        })
+        assert outcome is TickOutcome.NO_ACTION
+        assert h.active_number() == 1
+        assert [
+            e.reason for e in h.events if isinstance(e, NoSwitchEvent)
+        ] == ["below-stage-ceiling"]
+
+    @pytest.mark.parametrize(
+        ("usage", "expected_target"),
+        [
+            ({"1": 95, "2": 91, "3": 94}, 2),
+            ({"1": 98, "2": 95, "3": 97}, 2),
+            ({"1": 100, "2": 98, "3": 99}, 2),
+        ],
+    )
+    def test_advances_through_95_98_and_100(
+        self,
+        temp_home,
+        usage,
+        expected_target,
+    ):
+        h = self._harness(temp_home)
+        outcome = h.tick_with_usage({
+            number: _usage(pct) for number, pct in usage.items()
+        })
+        assert outcome is TickOutcome.SWITCHED
+        assert h.active_number() == expected_target
+
+    def test_does_not_pick_account_above_active_stage(self, temp_home):
+        h = self._harness(temp_home)
+        outcome = h.tick_with_usage({
+            "1": _usage(95),
+            "2": _usage(94),
+            "3": _usage(96),
+        })
+        assert outcome is TickOutcome.SWITCHED
+        assert h.active_number() == 2
+
+    def test_all_at_100_is_exhausted(self, temp_home):
+        h = self._harness(temp_home)
+        outcome = h.tick_with_usage({
+            "1": _usage(100),
+            "2": _usage(100),
+            "3": _usage(100),
+        })
+        assert outcome is TickOutcome.BLOCKED
+        assert any(isinstance(e, AllExhaustedEvent) for e in h.events)
+
+
 # --- consume-first strategy ----------------------------------------------------
 
 # Weekly-reset instants in ascending order (all valid ISO-8601, absolute).
